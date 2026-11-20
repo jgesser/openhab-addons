@@ -413,13 +413,13 @@ public class PortalHandler extends BaseBridgeHandler {
         boolean operational = false;
         for (Inverter inverter : inverters) {
             operational |= NORMAL_STATUSES.contains(inverter.getStatus());
-            CountingResponse counters = call(started, CountingResponse.class, HttpMethod.GET,
-                    String.format(COUNTING_PATH, inverter.getSerialNumber()),
-                    Map.of("deviceType", "INVERTER", "pwId", stationUUID), null);
-            checkOk(counters);
-            dayCounters.add(counters.getValue(CountingResponse.TODAY));
-            monthCounters.add(counters.getValue(CountingResponse.MONTH));
-            overallCounters.add(counters.getValue(CountingResponse.TOTAL));
+            String serialNumber = inverter.getSerialNumber();
+            dayCounters.add(requestCounter(started, stationUUID, serialNumber, CountingResponse.TODAY_GROUP,
+                    CountingResponse.TODAY));
+            monthCounters.add(requestCounter(started, stationUUID, serialNumber, CountingResponse.MONTH_GROUP,
+                    CountingResponse.MONTH));
+            overallCounters.add(requestCounter(started, stationUUID, serialNumber, CountingResponse.TOTAL_GROUP,
+                    CountingResponse.TOTAL));
         }
         Double dayTotal = sum(dayCounters);
         Double monthTotal = sum(monthCounters);
@@ -438,6 +438,18 @@ public class PortalHandler extends BaseBridgeHandler {
         Double currentOutput = flow.getCurrentOutput();
         return new StationStatus(currentOutput == null ? null : currentOutput * 1000, dayTotal, monthTotal,
                 overallTotal, dayIncome, totalIncome, operational, toDateTime(flow.getRefreshTime()));
+    }
+
+    /**
+     * The portal answers the counters of one group per request, and an error when no group is requested.
+     */
+    private @Nullable Double requestCounter(int started, String stationUUID, String serialNumber, String group,
+            String code) throws CommunicationException {
+        CountingResponse counters = call(started, CountingResponse.class, HttpMethod.GET,
+                String.format(COUNTING_PATH, serialNumber),
+                Map.of("deviceType", "INVERTER", "pwId", stationUUID, "groups", group), null);
+        checkOk(counters);
+        return counters.getValue(code);
     }
 
     private List<Inverter> requestInverters(int started, String stationUUID) throws CommunicationException {

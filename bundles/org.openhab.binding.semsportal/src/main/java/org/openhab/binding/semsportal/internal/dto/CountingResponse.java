@@ -25,6 +25,11 @@ public class CountingResponse extends BaseResponse {
     public static final String MONTH = "proPvStatsMonth";
     public static final String TOTAL = "proPvStatsTotal";
 
+    // the groups of the portal that hold these values, requested one per call
+    public static final String TODAY_GROUP = "telecounting_today";
+    public static final String MONTH_GROUP = "telecounting_month";
+    public static final String TOTAL_GROUP = "telecounting_lifetime";
+
     private List<Group> data;
 
     /**

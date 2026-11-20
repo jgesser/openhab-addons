@@ -74,6 +74,8 @@ public class PortalHandlerTest {
     private static final String STATION = "00000000-0000-0000-0000-0000000000a1";
     private static final String GATEWAY = "https://us-gateway.semsportal.com/web/sems";
     private static final String SESSION_TOKEN = "0123456789abcdef0123456789abcdef";
+    private static final Set<String> COUNTING_GROUPS = Set.of("telecounting_real", "telecounting_today",
+            "telecounting_week", "telecounting_month", "telecounting_year", "telecounting_lifetime");
 
     private @Mock @NonNullByDefault({}) Bridge bridge;
     private @Mock @NonNullByDefault({}) HttpClientFactory httpClientFactory;
@@ -84,6 +86,8 @@ public class PortalHandlerTest {
     private final List<String> requests = Collections.synchronizedList(new ArrayList<>());
     private final List<SEMSToken> tokens = Collections.synchronizedList(new ArrayList<>());
     private final List<String> payloads = Collections.synchronizedList(new ArrayList<>());
+    // the group of counters of every request for the counters of an inverter
+    private final List<String> countingGroups = Collections.synchronizedList(new ArrayList<>());
     // every login gives a session token of its own, which the portal can then find invalid
     private final AtomicInteger logins = new AtomicInteger();
     private final Set<String> invalidTokens = ConcurrentHashMap.newKeySet();
@@ -114,6 +118,14 @@ public class PortalHandlerTest {
                 }
                 if (!"cross-login".equals(last) && invalidTokens.contains(token.getToken())) {
                     return "{\"code\": \"C0602\", \"description\": \"expired\"}";
+                }
+                if ("telecounting".equals(last)) {
+                    // the portal answers an error unless exactly one group is requested
+                    String group = params.get("groups");
+                    countingGroups.add(group == null ? "" : group);
+                    if (group == null || !COUNTING_GROUPS.contains(group)) {
+                        return "{\"code\": \"A0400\", \"description\": \"request parameter error\"}";
+                    }
                 }
                 Deque<String> queue = responses.get(last);
                 if (queue == null) {
@@ -160,10 +172,17 @@ public class PortalHandlerTest {
         assertEquals(List.of("POST https://semsplus.goodwe.com/web/sems/sems-user/api/v1/auth/cross-login",
                 "GET " + GATEWAY + "/sems-plant/api/stations/flow",
                 "GET " + GATEWAY + "/sems-plant/api/stations/device/all-status",
+                // one request per group of counters, for each inverter
                 "GET " + GATEWAY + "/sems-plant/api/equipments/99999MSU99XX0001/telecounting",
+                "GET " + GATEWAY + "/sems-plant/api/equipments/99999MSU99XX0001/telecounting",
+                "GET " + GATEWAY + "/sems-plant/api/equipments/99999MSU99XX0001/telecounting",
+                "GET " + GATEWAY + "/sems-plant/api/equipments/99999MSU99XX0002/telecounting",
+                "GET " + GATEWAY + "/sems-plant/api/equipments/99999MSU99XX0002/telecounting",
                 "GET " + GATEWAY + "/sems-plant/api/equipments/99999MSU99XX0002/telecounting",
                 "POST " + GATEWAY + "/sems-plant/api/stations/production",
                 "POST " + GATEWAY + "/sems-plant/api/stations/production"), requests);
+        assertEquals(List.of("telecounting_today", "telecounting_month", "telecounting_lifetime", "telecounting_today",
+                "telecounting_month", "telecounting_lifetime"), countingGroups);
         assertEquals("semsPlusWeb", tokens.get(0).getClient(), "The login has no session yet, only a client type");
         assertEquals("", tokens.get(0).getToken());
         assertEquals("token-1", tokens.get(1).getToken());
@@ -260,10 +279,13 @@ public class PortalHandlerTest {
     @Test
     public void testTotalsNeedTheCounterOfEveryInverter() throws Exception {
         // the second inverter has no month counter, and its total is not a number
-        respond("telecounting", file("success_counting.json"),
+        String complete = file("success_counting.json");
+        respond("telecounting", complete, complete, complete,
                 "{\"code\": \"00000\", \"data\": [{\"code\": \"telecounting_today\", \"factors\": "
-                        + "[{\"code\": \"proPvStatsToday\", \"data\": \"9.1\"}]}, {\"code\": \"telecounting_total\", "
-                        + "\"factors\": [{\"code\": \"proPvStatsTotal\", \"data\": \"n/a\"}]}]}");
+                        + "[{\"code\": \"proPvStatsToday\", \"data\": \"9.1\"}]}]}",
+                "{\"code\": \"00000\", \"data\": [{\"code\": \"telecounting_month\", \"factors\": []}]}",
+                "{\"code\": \"00000\", \"data\": [{\"code\": \"telecounting_lifetime\", \"factors\": "
+                        + "[{\"code\": \"proPvStatsTotal\", \"data\": \"n/a\"}]}]}");
 
         StationStatus status = requireStatus();
 
