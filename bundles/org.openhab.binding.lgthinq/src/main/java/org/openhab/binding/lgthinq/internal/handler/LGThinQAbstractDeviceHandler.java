@@ -103,6 +103,12 @@ public abstract class LGThinQAbstractDeviceHandler<@NonNull C extends Capability
     private int pollingExtraInfoPeriodOffSeconds = 0;
     private int currentPeriodExtraInfoSeconds = 0;
     private Integer fetchMonitorRetries = 0;
+    /**
+     * Consecutive failed updates from the LG API. The LG cloud often drops a single request (TLS handshake closed by
+     * the peer), so the thing only goes OFFLINE, with an error in the log, after {@link #MAX_UPDATE_FAILURES} in a row.
+     */
+    private static final int MAX_UPDATE_FAILURES = 3;
+    private int updateFailures = 0;
     private boolean monitorV1Began = false;
     private boolean isThingReconfigured = false;
     private String monitorWorkId = "";
@@ -500,6 +506,7 @@ public abstract class LGThinQAbstractDeviceHandler<@NonNull C extends Capability
                 return;
             }
             fetchMonitorRetries = 0;
+            updateFailures = 0;
             if (!shot.isOnline()) {
                 if (getThing().getStatus() != ThingStatus.OFFLINE) {
                     // only update channels if the device has just gone OFFLINE.
@@ -527,9 +534,20 @@ public abstract class LGThinQAbstractDeviceHandler<@NonNull C extends Capability
                 updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, e.getMessage());
             }
         } catch (LGThinqException e) {
-            getLogger().error("Error updating thing {}/{} from LG API. Thing goes OFFLINE until next retry: {}",
-                    getDeviceAlias(), getDeviceId(), e.getMessage(), e);
-            updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, e.getMessage());
+            updateFailures++;
+            Throwable cause = e.getCause();
+            String reason = cause != null ? e.getMessage() + ": " + cause.getMessage() : e.getMessage();
+            if (updateFailures < MAX_UPDATE_FAILURES) {
+                getLogger().debug("Error updating thing {}/{} from LG API (failure {} of {}), retrying: {}",
+                        getDeviceAlias(), getDeviceId(), updateFailures, MAX_UPDATE_FAILURES, reason);
+            } else if (updateFailures == MAX_UPDATE_FAILURES) {
+                getLogger().error("Error updating thing {}/{} from LG API {} times in a row. Thing goes OFFLINE: {}",
+                        getDeviceAlias(), getDeviceId(), updateFailures, reason, e);
+                updateStatus(ThingStatusDetail.COMMUNICATION_ERROR, reason);
+            } else {
+                getLogger().debug("Thing {}/{} still failing to update from LG API (failure {}): {}", getDeviceAlias(),
+                        getDeviceId(), updateFailures, reason);
+            }
         } catch (Exception e) {
             getLogger().error(
                     "System error in pooling thread (UpdateDevice) for device {}/{}. Filtering to do not stop the thread",
