@@ -65,6 +65,15 @@ public class IntelbrasDVRChannelHandler extends BaseThingHandler implements Inte
             return;
         }
 
+        // The channel only works through the DVR. While the bridge is not ONLINE (still connecting, or the DVR is
+        // unreachable), report BRIDGE_OFFLINE; BaseThingHandler.bridgeStatusChanged() initializes this handler again
+        // when the bridge goes ONLINE.
+        Bridge bridge = getBridge();
+        if (bridge == null || bridge.getStatus() != ThingStatus.ONLINE) {
+            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.BRIDGE_OFFLINE);
+            return;
+        }
+
         try {
             if (config.snapshotRefreshInterval > 0) {
                 snapshotRefreshTask = scheduler.scheduleWithFixedDelay(() -> refreshSnapshot(), 0,

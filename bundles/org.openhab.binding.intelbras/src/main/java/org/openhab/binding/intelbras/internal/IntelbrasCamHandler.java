@@ -57,10 +57,17 @@ public class IntelbrasCamHandler extends BaseThingHandler implements IntelbrasCa
 
     private static final int CAM_ID = 1;
 
+    /** Seconds between connection attempts while the camera does not answer. */
+    private static final int RECONNECT_INTERVAL = 60;
+
     private final Logger logger = LoggerFactory.getLogger(IntelbrasCamHandler.class);
 
     @Nullable
     private ScheduledFuture<?> refreshTask;
+    @Nullable
+    private ScheduledFuture<?> reconnectTask;
+    private volatile boolean active;
+    private int connectFailures;
     @Nullable
     private ScheduledFuture<?> snapshotRefreshTask;
 
@@ -114,46 +121,80 @@ public class IntelbrasCamHandler extends BaseThingHandler implements IntelbrasCa
 
         logger.debug("Authentication mode '{}' configured for cam '{}'", config.authMode, thing.getUID());
 
-        scheduler.execute(() -> {
-            try {
-                refreshAll();
-                updateStatus(ThingStatus.ONLINE);
+        active = true;
+        connectFailures = 0;
+        scheduler.execute(this::connect);
+    }
 
-                if (config.refreshInterval > 0) {
-                    refreshTask = scheduler.scheduleWithFixedDelay(() -> {
-                        try {
-                            refreshAll();
-                            updateStatus(ThingStatus.ONLINE);
-                        } catch (Exception e) {
+    /**
+     * Makes the first connection. While the camera does not answer, tries again every {@link #RECONNECT_INTERVAL}
+     * seconds, so a camera that was down (or not yet on its reserved IP) when openHAB started comes back without a
+     * restart. Only the first failure is logged as an error, to keep the log (and the log reader alerts) quiet.
+     */
+    private void connect() {
+        if (!active) {
+            return;
+        }
+        try {
+            refreshAll();
+            connectFailures = 0;
+            updateStatus(ThingStatus.ONLINE);
+
+            if (config.refreshInterval > 0) {
+                refreshTask = scheduler.scheduleWithFixedDelay(() -> {
+                    try {
+                        refreshAll();
+                        updateStatus(ThingStatus.ONLINE);
+                    } catch (Exception e) {
+                        if (getThing().getStatus() == ThingStatus.ONLINE) {
                             logger.error("Error refreshing cam '{}': {}", thing.getUID(), e.getMessage());
-                            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                                    "Communication error: " + e.getMessage());
+                        } else {
+                            logger.debug("Cam '{}' still unreachable: {}", thing.getUID(), e.getMessage());
                         }
-                    }, config.refreshInterval, config.refreshInterval, TimeUnit.SECONDS);
-                }
-
-                if (config.snapshotRefreshInterval > 0) {
-                    snapshotRefreshTask = scheduler.scheduleWithFixedDelay(() -> {
-                        try {
-                            refreshSnapshot();
-                        } catch (Exception e) {
-                            logger.error("Error refreshing snapshot for cam '{}': {}", thing.getUID(), e.getMessage());
-                            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                                    "Snapshot error: " + e.getMessage());
-                        }
-                    }, 0, config.snapshotRefreshInterval, TimeUnit.SECONDS);
-                }
-
-            } catch (Exception e) {
-                logger.error("Error when connecting to cam '{}'", thing.getUID(), e);
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.HANDLER_INITIALIZING_ERROR,
-                        "Error when connecting to cam");
+                        updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
+                                "Communication error: " + e.getMessage());
+                    }
+                }, config.refreshInterval, config.refreshInterval, TimeUnit.SECONDS);
             }
-        });
+
+            if (config.snapshotRefreshInterval > 0) {
+                snapshotRefreshTask = scheduler.scheduleWithFixedDelay(() -> {
+                    try {
+                        refreshSnapshot();
+                    } catch (Exception e) {
+                        if (getThing().getStatus() == ThingStatus.ONLINE) {
+                            logger.error("Error refreshing snapshot for cam '{}': {}", thing.getUID(), e.getMessage());
+                        } else {
+                            logger.debug("Snapshot of cam '{}' still failing: {}", thing.getUID(), e.getMessage());
+                        }
+                        updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
+                                "Snapshot error: " + e.getMessage());
+                    }
+                }, 0, config.snapshotRefreshInterval, TimeUnit.SECONDS);
+            }
+        } catch (Exception e) {
+            if (connectFailures++ == 0) {
+                logger.error("Error when connecting to cam '{}'", thing.getUID(), e);
+            } else {
+                logger.debug("Cam '{}' still unreachable (attempt {}): {}", thing.getUID(), connectFailures,
+                        e.getMessage());
+            }
+            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
+                    "Error when connecting to cam, retrying every " + RECONNECT_INTERVAL + " s");
+            if (active) {
+                reconnectTask = scheduler.schedule(this::connect, RECONNECT_INTERVAL, TimeUnit.SECONDS);
+            }
+        }
     }
 
     @Override
     public void dispose() {
+        active = false;
+        ScheduledFuture<?> reconnect = reconnectTask;
+        if (reconnect != null) {
+            reconnect.cancel(false);
+            reconnectTask = null;
+        }
         if (refreshTask != null) {
             refreshTask.cancel(false);
         }

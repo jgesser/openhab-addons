@@ -50,10 +50,17 @@ import org.slf4j.LoggerFactory;
 @NonNullByDefault
 public class IntelbrasDVRHandler extends BaseBridgeHandler {
 
+    /** Seconds between connection attempts while the DVR does not answer. */
+    private static final int RECONNECT_INTERVAL = 60;
+
     private final Logger logger = LoggerFactory.getLogger(IntelbrasDVRHandler.class);
 
     @Nullable
     private ScheduledFuture<?> refreshTask;
+    @Nullable
+    private ScheduledFuture<?> reconnectTask;
+    private volatile boolean active;
+    private int connectFailures;
 
     private final IntelbrasApiClient api;
 
@@ -99,35 +106,64 @@ public class IntelbrasDVRHandler extends BaseBridgeHandler {
         }
         logger.debug("Authentication mode '{}' configured for thing '{}'", config.authMode, thing.getUID());
 
-        scheduler.execute(() -> {
-            try {
-                refreshAll();
-                updateStatus(ThingStatus.ONLINE);
+        active = true;
+        connectFailures = 0;
+        scheduler.execute(this::connect);
+    }
 
-                if (config.refreshInterval > 0) {
-                    refreshTask = scheduler.scheduleWithFixedDelay(() -> {
-                        try {
-                            refreshAll();
-                            updateStatus(ThingStatus.ONLINE);
-                        } catch (Exception e) {
+    /**
+     * Makes the first connection. While the DVR does not answer, tries again every {@link #RECONNECT_INTERVAL}
+     * seconds, so a DVR that was down when openHAB started comes back without a restart. Only the first failure is
+     * logged as an error, to keep the log (and the log reader alerts) quiet while the DVR stays down.
+     */
+    private void connect() {
+        if (!active) {
+            return;
+        }
+        try {
+            refreshAll();
+            connectFailures = 0;
+            updateStatus(ThingStatus.ONLINE);
+
+            if (config.refreshInterval > 0) {
+                refreshTask = scheduler.scheduleWithFixedDelay(() -> {
+                    try {
+                        refreshAll();
+                        updateStatus(ThingStatus.ONLINE);
+                    } catch (Exception e) {
+                        if (getThing().getStatus() == ThingStatus.ONLINE) {
                             logger.error("Error refreshing DVR '{}': {}", thing.getUID(), e.getMessage());
-                            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                                    "Communication error: " + e.getMessage());
+                        } else {
+                            logger.debug("DVR '{}' still unreachable: {}", thing.getUID(), e.getMessage());
                         }
-                    }, config.refreshInterval, config.refreshInterval, TimeUnit.SECONDS);
-                }
-
-            } catch (Exception e) {
-                logger.error("Error when connecting to DVR", e);
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.HANDLER_INITIALIZING_ERROR,
-                        "Error when connecting to DVR");
+                        updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
+                                "Communication error: " + e.getMessage());
+                    }
+                }, config.refreshInterval, config.refreshInterval, TimeUnit.SECONDS);
             }
-        });
-
+        } catch (Exception e) {
+            if (connectFailures++ == 0) {
+                logger.error("Error when connecting to DVR", e);
+            } else {
+                logger.debug("DVR '{}' still unreachable (attempt {}): {}", thing.getUID(), connectFailures,
+                        e.getMessage());
+            }
+            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
+                    "Error when connecting to DVR, retrying every " + RECONNECT_INTERVAL + " s");
+            if (active) {
+                reconnectTask = scheduler.schedule(this::connect, RECONNECT_INTERVAL, TimeUnit.SECONDS);
+            }
+        }
     }
 
     @Override
     public void dispose() {
+        active = false;
+        ScheduledFuture<?> reconnect = reconnectTask;
+        if (reconnect != null) {
+            reconnect.cancel(false);
+            reconnectTask = null;
+        }
         if (refreshTask != null) {
             refreshTask.cancel(false);
         }
